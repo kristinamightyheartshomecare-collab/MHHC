@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Shift Board</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: system-ui, Arial, sans-serif; background:#0f172a; color:#e5e7eb; margin:0; }
+    header { max-width: 980px; margin: 24px auto 8px; padding: 0 16px; }
+    h1 { margin: 0 0 6px; }
+    .muted { color:#94a3b8; }
+    #grid { max-width:980px; margin: 8px auto 120px; padding: 0 16px; display:grid; grid-template-columns: repeat(auto-fit, minmax(260px,1fr)); gap:16px; }
+    .card { background:#0b1220; border:1px solid #1f2937; border-radius:16px; padding:16px; display:grid; gap:10px; }
+    .row { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+    .btn { appearance:none; border:0; padding:10px 12px; border-radius:10px; cursor:pointer; font-weight:600; color:#031018; background:linear-gradient(180deg,#38bdf8,#0ea5e9); }
+    .btn[disabled] { background:#334155; color:#0b1220; cursor:not-allowed; }
+    .meta { display:flex; gap:10px; color:#94a3b8; font-size:13px; align-items:center; flex-wrap:wrap; }
+    .badge { border:1px dashed #334155; padding:4px 8px; border-radius:8px }
+    .claimed { color:#ef4444; font-weight:700 }
+    footer { position:fixed; left:0; right:0; bottom:0; background:rgba(2,6,23,.85); border-top:1px solid #1f2937; backdrop-filter: blur(6px) }
+    footer .inner { max-width:980px; margin:0 auto; padding:10px 16px; display:flex; gap:8px; align-items:center }
+    .chip { border:1px solid #334155; color:#e5e7eb; background:#0b1220; padding:8px 12px; border-radius:999px; cursor:pointer; font-size:14px }
+    @media print { footer { display:none !important; } body { background:#fff; color:#000; } .card { break-inside: avoid; border:1px solid #ccc; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Shift Board</h1>
+    <div class="muted">One-to-one claiming. Push updates (no polling). Admin PIN required for edits.</div>
+    <div id="msg" class="muted" style="margin-top:6px;"></div>
+  </header>
+
+  <main id="grid" aria-live="polite"></main>
+
+  <footer>
+    <div class="inner">
+      <small id="stamp" class="muted">Last updated: —</small>
+      <div style="margin-left:auto; display:flex; gap:8px">
+        <button class="chip" id="seed">Seed demo</button>
+        <button class="chip" id="refresh">Refresh</button>
+        <button class="chip" id="admin">Admin</button>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const ADMIN_PIN = '11302022';
+    const $grid = document.getElementById('grid');
+    const $msg = document.getElementById('msg');
+    const $stamp = document.getElementById('stamp');
+
+    const API = {
+      list:   () => fetch('/api/shifts').then(r => r.json()),
+      claim:  (id, name) => fetch('/api/claim',  { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id, name }) }).then(r=>r.json()),
+      create: (b, pin)   => fetch('/api/create', { method:'POST', headers:{'Content-Type':'application/json','x-admin-pin':pin}, body: JSON.stringify(b) }).then(r=>r.json()),
+      update: (b, pin)   => fetch('/api/update', { method:'POST', headers:{'Content-Type':'application/json','x-admin-pin':pin}, body: JSON.stringify(b) }).then(r=>r.json()),
+      remove: (id, pin)  => fetch('/api/remove', { method:'POST', headers:{'Content-Type':'application/json','x-admin-pin':pin}, body: JSON.stringify({ id }) }).then(r=>r.json()),
+      seed:   (pin)      => fetch('/api/seed',   { method:'POST', headers:{'Content-Type':'application/json','x-admin-pin':pin} }).then(r=>r.json()),
+    };
+
+    function setMsg(t){ $msg.textContent = t || ''; }
+    function stamp(){ $stamp.textContent = 'Last updated: ' + new Date().toLocaleTimeString([], {hour:'numeric', minute:'2-digit', second:'2-digit'}); }
+
+    function fmtRange(sISO, eISO){
+      const s = new Date(sISO), e = new Date(eISO);
+      const D = { weekday:'short', month:'short', day:'numeric' };
+      const T = { hour:'numeric', minute:'2-digit' };
+      return { day: s.toLocaleDateString([], D), time: s.toLocaleTimeString([], T) + ' – ' + e.toLocaleTimeString([], T) };
+    }
+
+    function render(items){
+      $grid.innerHTML = '';
+      if (!items || !items.length) { $grid.innerHTML = '<div class="muted">No shifts yet.</div>'; return; }
+      for (const s of items) {
+        const { day, time } = fmtRange(s.start, s.end);
+        const card = document.createElement('article');
+        card.className = 'card';
+        card.innerHTML = `
+          <div class="row">
+            <div>
+              <div style="font-weight:600">${s.city}</div>
+              <div class="muted">${day} • ${time}</div>
+            </div>
+            <div>
+              <button class="btn" ${s.claimed ? 'disabled' : ''} data-id="${s.id}">${s.claimed ? 'Taken' : 'Claim'}</button>
+            </div>
+          </div>
+          <div class="meta">
+            <span class="badge">ID: ${s.id}</span>
+            ${s.claimed ? `<span class="claimed">Claimed by ${s.claimer || ''}</span>` : '<span>Open</span>'}
+          </div>`;
+        card.querySelector('button').addEventListener('click', async () => {
+          if (s.claimed) return;
+          const name = prompt('Enter your name'); if (!name) return;
+          setMsg('Claiming…');
+          const res = await API.claim(s.id, name);
+          if (!res.ok) alert(res.error || 'Claim failed');
+          await load();
+        });
+        $grid.appendChild(card);
+      }
+    }
+
+    async function load(){
+      try {
+        setMsg('Loading…');
+        const data = await API.list();
+        if (!data.ok) { setMsg(data.error || 'Error'); return; }
+        render(data.items);
+        setMsg('');
+        stamp();
+      } catch(e){
+        setMsg('Network error: ' + e.message);
+      }
+    }
+
+    // push updates: refresh only when server says something changed
+    function startStream(){
+      try {
+        const es = new EventSource('/api/stream');
+        es.onmessage = (_evt) => load();
+        es.onerror = () => { /* browser auto-reconnects */ };
+      } catch(e) {
+        console.log('SSE not supported; use Refresh button.');
+      }
+    }
+
+    document.getElementById('refresh').addEventListener('click', load);
+    document.getElementById('seed').addEventListener('click', async () => {
+      const pin = prompt('Admin PIN:'); if (pin !== ADMIN_PIN) return alert('Wrong PIN');
+      setMsg('Seeding…'); const r = await API.seed(pin); if (!r.ok) alert(r.error||'Seed failed'); await load();
+    });
+    document.getElementById('admin').addEventListener('click', async () => {
+      const pin = prompt('Admin PIN:'); if (pin !== ADMIN_PIN) return alert('Wrong PIN');
+      const action = prompt('Type one: CREATE, UPDATE, REMOVE').toLowerCase();
+      if (action === 'create' || action === 'update') {
+        const id = prompt('ID (e.g., s7)'); const city = prompt('City'); const start = prompt('Start ISO (YYYY-MM-DDTHH:mm:ss)'); const end = prompt('End ISO');
+        if (!id || !city || !start || !end) return alert('All fields required');
+        const body = { id, city, start, end };
+        const res = (action === 'create') ? await API.create(body, pin) : await API.update(body, pin);
+        if (!res.ok) return alert(res.error || 'Save failed');
+        await load();
+      } else if (action === 'remove') {
+        const id = prompt('ID to delete'); if (!id) return;
+        const res = await API.remove(id, pin); if (!res.ok) return alert(res.error || 'Delete failed');
+        await load();
+      } else {
+        alert('Unknown action');
+      }
+    });
+
+    load();        // initial load
+    startStream(); // refresh only when something changes
+  </script>
+</body>
+</html>
+
+
